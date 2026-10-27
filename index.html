@@ -13882,6 +13882,16 @@ async function sendDeclinedPaymentEmail(){
       log.push({email:toEmail.toLowerCase(),name:toName,date:new Date().toISOString(),paymentType:paymentType||'Payment',amount:paymentAmount?parseFloat(paymentAmount).toFixed(2):''});
       localStorage.setItem('dp_declined_log',JSON.stringify(log));
     }catch(e){}
+    // Append _DECLINED to cc_auth_filename so the report flags the form
+    try{
+      const{data:prof}=await sb.from('profiles').select('id,cc_auth_filename').ilike('email',toEmail).limit(1).maybeSingle();
+      if(prof?.id&&prof.cc_auth_filename&&!prof.cc_auth_filename.toLowerCase().includes('_declined')){
+        const ext=prof.cc_auth_filename.includes('.')?'.'+prof.cc_auth_filename.split('.').pop():'';
+        const base=ext?prof.cc_auth_filename.slice(0,-(ext.length)):prof.cc_auth_filename;
+        const newName=base+'_DECLINED'+ext;
+        await sb.from('profiles').update({cc_auth_filename:newName}).eq('id',prof.id);
+      }
+    }catch(e){console.warn('[declined] filename update failed:',e);}
     if(statusEl){statusEl.textContent='✅ Declined Payment Notice sent!';statusEl.style.color='#16a34a';setTimeout(()=>{if(statusEl)statusEl.textContent='';},6000);}
   }catch(e){
     if(statusEl){statusEl.textContent='⚠️ Error: '+(e.message||e);statusEl.style.color='#dc2626';}
@@ -16974,13 +16984,13 @@ async function runQuickReport(type){
 
     }else if(type==='cc_auth'){
       // Fetch all non-admin profiles; filter to those with CC auth or declined payment emails
-      const{data:profiles}=await sb.from('profiles').select('id,name,email,status,cc_auth_url').eq('is_admin',false);
+      const{data:profiles}=await sb.from('profiles').select('id,name,email,status,cc_auth_url,cc_auth_filename').eq('is_admin',false);
       let dpLog=[];try{dpLog=JSON.parse(localStorage.getItem('dp_declined_log')||'[]');}catch(e){}
       const dpMap={};
       dpLog.forEach(entry=>{const k=(entry.email||'').toLowerCase();if(!dpMap[k])dpMap[k]=[];dpMap[k].push(entry);});
       const rows=(profiles||[]).filter(p=>p.cc_auth_url||dpMap[(p.email||'').toLowerCase()]?.length).map(p=>({
         id:p.id,name:p.name||'—',email:p.email||'—',status:p.status||'active',
-        authUrl:p.cc_auth_url||'',
+        authUrl:p.cc_auth_url||'',authFilename:p.cc_auth_filename||'',
         declined:dpMap[(p.email||'').toLowerCase()]||[]
       }));
       gQuickReportData=rows;
@@ -16996,7 +17006,15 @@ async function runQuickReport(type){
             <td style="font-size:.82rem;">${r.email}</td>
             <td><span class="badge ${r.status==='cancelled'?'badge-danger':'badge-success'}">${r.status}</span></td>
             <td>${r.declined.length?r.declined.map(d=>`<div style="line-height:1.4;margin-bottom:4px;"><span style="font-size:.78rem;font-weight:700;color:#dc2626;">${d.paymentType||'Payment'}${d.amount?` — $${d.amount}`:''}</span><br><span style="font-size:.72rem;color:#94a3b8;">${new Date(d.date).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}</span></div>`).join(''):'<span style="color:#94a3b8;font-size:.8rem;">—</span>'}</td>
-            <td>${r.authUrl?`<a href="${r.authUrl}" target="_blank" style="color:var(--secondary);font-size:.82rem;">View Form ↗</a>`:'<span style="color:#94a3b8;font-size:.8rem;">—</span>'}</td>
+            <td>${r.authUrl?(()=>{
+              const ep2=r.authUrl.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+              const isDeclined=r.authFilename&&r.authFilename.toLowerCase().includes('_declined');
+              const fname=r.authFilename||'CC Auth Form';
+              return`<div style="display:flex;flex-direction:column;gap:4px;">
+                <div style="font-size:.75rem;color:${isDeclined?'#dc2626':'#166534'};font-weight:700;">${isDeclined?'⚠️ DECLINED — ':'✅ '}${fname}</div>
+                <button onclick="viewCCAuthForm('${ep2}',this)" style="background:#166534;color:#fff;border:none;border-radius:6px;padding:3px 10px;font-size:.76rem;font-weight:700;cursor:pointer;width:fit-content;">🔍 View Form</button>
+              </div>`;
+            })():'<span style="color:#94a3b8;font-size:.8rem;">—</span>'}</td>
             <td><button onclick="showAdminNoteModal('${safeId}','${safeName}')" style="background:#f0f9ff;color:#1a4a7c;border:1.5px solid #bae6fd;border-radius:7px;padding:4px 10px;font-size:.78rem;font-weight:700;cursor:pointer;white-space:nowrap;">📝 Add Note</button></td>
           </tr>`;
         }).join('')}</tbody></table>`;
