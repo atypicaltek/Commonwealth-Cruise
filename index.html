@@ -13110,6 +13110,55 @@ Questions? ${ADMIN_EMAIL}`
       `
     })
   }
+  ,{
+    id:'deposit_incomplete',label:'Deposit Not Paid — Cabin Pending',icon:'🏠',
+    toMode:'traveler',
+    buildPreview:()=>({
+      subject:`${TRIP_NAME} — Action Required: Deposit Not Paid in Full`,
+      toLabel:'Traveler email',
+      toPlaceholder:'traveler@email.com',
+      toName:'',
+      extraFields:`
+        <div style="margin-bottom:10px;">
+          <button type="button" onclick="depositIncompleteAutoFill()" style="background:#fef9c3;color:#854d0e;border:1.5px solid #fde047;border-radius:7px;padding:6px 14px;font-size:.8rem;font-weight:700;cursor:pointer;">🔍 Auto-fill from Profile</button>
+          <span id="eg-di-autofill-status" style="font-size:.75rem;color:#94a3b8;margin-left:8px;">Enter traveler email above first.</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px;">
+          <div>
+            <label style="font-size:.78rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:5px;">Full Deposit Required ($)</label>
+            <input id="eg-di-required" type="number" min="0" step="0.01" placeholder="0.00" oninput="depositIncompleteRecalc()" style="width:100%;padding:8px 11px;border:1.5px solid #cbd5e1;border-radius:7px;font-size:.88rem;box-sizing:border-box;">
+          </div>
+          <div>
+            <label style="font-size:.78rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:5px;">Amount Paid So Far ($)</label>
+            <input id="eg-di-paid" type="number" min="0" step="0.01" placeholder="0.00" oninput="depositIncompleteRecalc()" style="width:100%;padding:8px 11px;border:1.5px solid #cbd5e1;border-radius:7px;font-size:.88rem;box-sizing:border-box;">
+          </div>
+          <div>
+            <label style="font-size:.78rem;font-weight:700;color:#64748b;text-transform:uppercase;letter-spacing:.05em;display:block;margin-bottom:5px;">Amount Still Due ($)</label>
+            <input id="eg-di-shortage" type="number" min="0" step="0.01" placeholder="0.00" readonly style="width:100%;padding:8px 11px;border:1.5px solid #fde047;border-radius:7px;font-size:.88rem;box-sizing:border-box;background:#fefce8;font-weight:700;color:#854d0e;">
+          </div>
+        </div>
+        <button type="button" onclick="sendDepositIncompleteEmail()" style="background:#b45309;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:.88rem;cursor:pointer;margin-top:4px;">📧 Send Deposit Incomplete Email</button>
+      `
+    })
+  }
+  ,{
+    id:'missed_payment',label:'Missed Payment — Schedule Reminder',icon:'📅',
+    toMode:'traveler',
+    buildPreview:()=>({
+      subject:`${TRIP_NAME} — Payment Not Received — Action Required`,
+      toLabel:'Traveler email',
+      toPlaceholder:'traveler@email.com',
+      toName:'',
+      extraFields:`
+        <div style="margin-bottom:10px;">
+          <button type="button" onclick="missedPaymentAutoFill()" style="background:#fff1f2;color:#9f1239;border:1.5px solid #fda4af;border-radius:7px;padding:6px 14px;font-size:.8rem;font-weight:700;cursor:pointer;">🔍 Auto-fill from Profile</button>
+          <span id="eg-mp-autofill-status" style="font-size:.75rem;color:#94a3b8;margin-left:8px;">Enter traveler email above first.</span>
+        </div>
+        <div id="eg-mp-missed-list" style="display:none;margin-bottom:12px;padding:10px 14px;border-radius:8px;background:#fff1f2;border:1.5px solid #fda4af;font-size:.82rem;"></div>
+        <button type="button" onclick="sendMissedPaymentEmail()" style="background:#be123c;color:#fff;border:none;border-radius:7px;padding:8px 18px;font-weight:700;font-size:.88rem;cursor:pointer;margin-top:4px;">📧 Send Missed Payment Email</button>
+      `
+    })
+  }
 ];
 
 async function pvLookupTraveler(){
@@ -13582,6 +13631,213 @@ Your Commonwealth Cruise Team`;
     flash('admin-alert',`📧 Travel Insurance cost email sent to ${toName}.`,'success');
   }catch(e){
     flash('admin-alert','❌ Failed to send TI cost email: '+(e.message||e),'error');
+  }
+}
+
+// ── DEPOSIT INCOMPLETE EMAIL ──────────────────────────────────
+async function depositIncompleteAutoFill(){
+  const email=(document.getElementById('eg-to-email')||{}).value?.trim();
+  const statusEl=document.getElementById('eg-di-autofill-status');
+  if(!email){if(statusEl){statusEl.textContent='Enter traveler email above first.';statusEl.style.color='#d97706';}return;}
+  if(statusEl){statusEl.innerHTML='<span style="color:#475569;">🔍 Looking up…</span>';}
+  try{
+    const{data:prof}=await sb.from('profiles').select('id,name').ilike('email',email).limit(1).maybeSingle();
+    if(!prof){if(statusEl){statusEl.textContent='No profile found for that email.';statusEl.style.color='#dc2626';}return;}
+    const nameEl=document.getElementById('eg-to-name');
+    if(nameEl&&prof.name)nameEl.value=prof.name;
+    const{data:ca}=await sb.from('cabin_assignments').select('num_guests').eq('user_id',prof.id).limit(1).maybeSingle();
+    const ng=ca?.num_guests||1;
+    const effG=ng===1?2:ng;
+    const fullDeposit=250*effG;
+    const{data:payments}=await sb.from('user_payments').select('amount_paid,is_refunded').eq('user_id',prof.id);
+    const totalPaid=(payments||[]).filter(p=>!p.is_refunded).reduce((s,p)=>s+parseFloat(p.amount_paid||0),0);
+    const shortage=Math.max(0,fullDeposit-totalPaid);
+    const reqEl=document.getElementById('eg-di-required');if(reqEl)reqEl.value=fullDeposit.toFixed(2);
+    const paidEl=document.getElementById('eg-di-paid');if(paidEl)paidEl.value=totalPaid.toFixed(2);
+    const shortEl=document.getElementById('eg-di-shortage');if(shortEl)shortEl.value=shortage.toFixed(2);
+    if(statusEl){statusEl.textContent='✅ Filled from profile.';statusEl.style.color='#16a34a';setTimeout(()=>{if(statusEl)statusEl.textContent='';},5000);}
+  }catch(e){if(statusEl){statusEl.textContent='Error: '+e.message;statusEl.style.color='#dc2626';}}
+}
+
+function depositIncompleteRecalc(){
+  const req=parseFloat(document.getElementById('eg-di-required')?.value||0)||0;
+  const paid=parseFloat(document.getElementById('eg-di-paid')?.value||0)||0;
+  const shortEl=document.getElementById('eg-di-shortage');
+  if(shortEl)shortEl.value=Math.max(0,req-paid).toFixed(2);
+}
+
+async function sendDepositIncompleteEmail(){
+  const toEmail=(document.getElementById('eg-to-email')||{}).value?.trim();
+  const toName=(document.getElementById('eg-to-name')||{}).value?.trim()||toEmail;
+  const required=parseFloat(document.getElementById('eg-di-required')?.value||0)||0;
+  const paid=parseFloat(document.getElementById('eg-di-paid')?.value||0)||0;
+  const shortage=parseFloat(document.getElementById('eg-di-shortage')?.value||0)||0;
+  if(!toEmail){alert('Enter a traveler email.');return;}
+  if(!required||required<=0){alert('Use Auto-fill from Profile first to calculate deposit amounts.');return;}
+  const reqFmt='$'+required.toFixed(2);
+  const paidFmt='$'+paid.toFixed(2);
+  const shortFmt='$'+shortage.toFixed(2);
+  const subject=`${TRIP_NAME} — Action Required: Deposit Not Paid in Full`;
+  const bodyHtml=`<div style="background:#fef3c7;border:2px solid #fcd34d;border-radius:10px;padding:14px 18px;margin-bottom:18px;">
+  <div style="font-size:.95rem;font-weight:800;color:#92400e;">⚠️ Important Notice Regarding Your Cabin Reservation</div>
+</div>
+<p>Your deposit for the <strong>${TRIP_NAME}</strong> has not been paid in full.</p>
+<p><strong>Until the full deposit is received, a cabin cannot be reserved for your travel party.</strong> Additionally, your cabin type and rate are not guaranteed and are subject to change until your cabin is officially reserved with Carnival.</p>
+<div style="background:#fef9c3;border:2px solid #fde047;border-radius:10px;padding:16px 20px;margin:16px 0;">
+  <div style="font-size:.85rem;color:#854d0e;font-weight:700;margin-bottom:10px;">💰 Deposit Summary</div>
+  <table style="width:100%;border-collapse:collapse;">
+    <tr><td style="padding:5px 8px;font-size:.88rem;color:#334155;font-weight:600;">Full Deposit Required</td><td style="padding:5px 8px;font-size:.97rem;font-weight:800;color:#334155;text-align:right;">${reqFmt}</td></tr>
+    <tr><td style="padding:5px 8px;font-size:.88rem;color:#334155;font-weight:600;">Amount Received</td><td style="padding:5px 8px;font-size:.97rem;font-weight:800;color:#16a34a;text-align:right;">${paidFmt}</td></tr>
+    <tr style="border-top:2px solid #fde047;"><td style="padding:7px 8px;font-size:.93rem;color:#92400e;font-weight:800;">Balance Still Due</td><td style="padding:7px 8px;font-size:1.05rem;font-weight:900;color:#b45309;text-align:right;">${shortFmt}</td></tr>
+  </table>
+</div>
+<p>To reserve your cabin and lock in your current rate, please submit the remaining deposit of <strong>${shortFmt}</strong> as soon as possible using your personal payment link.</p>
+<p>If you have any questions about your payment or reservation status, please reply to this email or contact the trip organizer directly.</p>`;
+  const plain=`IMPORTANT NOTICE — ${TRIP_NAME}
+
+Your deposit has not been paid in full.
+
+Until the full deposit is received, a cabin cannot be reserved for your travel party. Your cabin type and rate are not guaranteed and are subject to change until your cabin is officially reserved with Carnival.
+
+DEPOSIT SUMMARY:
+  Full Deposit Required: ${reqFmt}
+  Amount Received:       ${paidFmt}
+  Balance Still Due:     ${shortFmt}
+
+To reserve your cabin and lock in your current rate, please submit ${shortFmt} as soon as possible using your personal payment link.
+
+If you have questions, please reply to this email.
+
+Your Commonwealth Cruise Team`;
+  const html=buildEmailHtml(toName,bodyHtml);
+  try{
+    await sendEmail(toEmail,toName,subject,plain,html,false,false);
+    flash('admin-alert',`📧 Deposit incomplete email sent to ${toName}.`,'success');
+  }catch(e){
+    flash('admin-alert','❌ Failed to send email: '+(e.message||e),'error');
+  }
+}
+
+// ── MISSED PAYMENT EMAIL ──────────────────────────────────────
+async function missedPaymentAutoFill(){
+  const email=(document.getElementById('eg-to-email')||{}).value?.trim();
+  const statusEl=document.getElementById('eg-mp-autofill-status');
+  const listEl=document.getElementById('eg-mp-missed-list');
+  if(!email){if(statusEl){statusEl.textContent='Enter traveler email above first.';statusEl.style.color='#d97706';}return;}
+  if(statusEl){statusEl.innerHTML='<span style="color:#475569;">🔍 Looking up…</span>';}
+  try{
+    const{data:prof}=await sb.from('profiles').select('id,name').ilike('email',email).limit(1).maybeSingle();
+    if(!prof){if(statusEl){statusEl.textContent='No profile found for that email.';statusEl.style.color='#dc2626';}return;}
+    const nameEl=document.getElementById('eg-to-name');
+    if(nameEl&&prof.name)nameEl.value=prof.name;
+    const[caRes,msRes,pyRes]=await Promise.all([
+      sb.from('cabin_assignments').select('num_guests,cabin_cost').eq('user_id',prof.id).limit(1).maybeSingle(),
+      sb.from('payment_milestones').select('*').order('due_date',{ascending:true}),
+      sb.from('user_payments').select('milestone_id,amount_paid,is_refunded').eq('user_id',prof.id)
+    ]);
+    const ca=caRes.data;
+    const milestones=msRes.data||[];
+    const payments=pyRes.data||[];
+    const ng=ca?.num_guests||1;
+    const effG=ng===1?2:ng;
+    const cabinCostDB=ca?.cabin_cost?parseFloat(ca.cabin_cost):null;
+    const payMap={};payments.forEach(p=>{if(p.milestone_id)payMap[p.milestone_id]=p;});
+    const totalNetPaid=payments.filter(p=>!p.is_refunded).reduce((s,p)=>s+parseFloat(p.amount_paid||0),0);
+    const today=new Date();today.setHours(0,0,0,0);
+    const lastDatedIdx=milestones.reduce((li,m,i)=>m.due_date&&!m.label.toLowerCase().includes('grat')?i:li,-1);
+    let cumMin=0;
+    const msCalc=milestones.map((m,i)=>{
+      const isLast=i===lastDatedIdx;
+      const isGrat=!m.due_date||m.label.toLowerCase().includes('grat');
+      const rawMin=m.minimum_amount!=null?parseFloat(m.minimum_amount):null;
+      const scaledMin=isGrat?null:(!isLast&&rawMin!=null?rawMin*effG:null);
+      if(!isLast&&!isGrat&&scaledMin!=null)cumMin+=scaledMin;
+      return{m,isLast,isGrat,cumMinThrough:isGrat?null:(isLast?null:cumMin)};
+    });
+    const lastEntry=msCalc.find(d=>d.isLast);
+    if(lastEntry)lastEntry.cumMinThrough=cabinCostDB;
+    const missed=msCalc.filter(({m,isGrat,cumMinThrough})=>{
+      if(isGrat||!m.due_date)return false;
+      const dDate=new Date(m.due_date+'T00:00:00');
+      if(dDate>=today)return false;
+      const req=cumMinThrough!=null?cumMinThrough:0;
+      return req>0&&totalNetPaid<req;
+    });
+    window._gMissedMilestones={missed,totalNetPaid,cabinCostDB,effG};
+    if(missed.length===0){
+      if(listEl){listEl.style.display='block';listEl.style.background='#f0fdf4';listEl.style.borderColor='#86efac';listEl.innerHTML='<strong style="color:#16a34a;">✅ No missed payments found</strong> — this traveler is current on all past-due milestones.';}
+      if(statusEl){statusEl.textContent='No missed payments found.';statusEl.style.color='#16a34a';}
+      return;
+    }
+    if(listEl){
+      listEl.style.display='block';
+      listEl.innerHTML='<strong style="color:#9f1239;">📅 Missed Milestones:</strong><ul style="margin:6px 0 0;padding-left:18px;">'+
+        missed.map(({m,cumMinThrough})=>{
+          const dt=new Date(m.due_date+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+          const short=cumMinThrough!=null?Math.max(0,cumMinThrough-totalNetPaid):null;
+          return`<li style="margin-bottom:3px;"><strong>${m.label}</strong> — due ${dt}`+(short!=null?' — <strong style="color:#be123c;">$'+short.toFixed(2)+' still needed</strong>':'')+'</li>';
+        }).join('')+'</ul>';
+    }
+    if(statusEl){statusEl.textContent=`✅ Found ${missed.length} missed milestone${missed.length>1?'s':''}.`;statusEl.style.color='#9f1239';}
+  }catch(e){if(statusEl){statusEl.textContent='Error: '+e.message;statusEl.style.color='#dc2626';}}
+}
+
+async function sendMissedPaymentEmail(){
+  const toEmail=(document.getElementById('eg-to-email')||{}).value?.trim();
+  const toName=(document.getElementById('eg-to-name')||{}).value?.trim()||toEmail;
+  if(!toEmail){alert('Enter a traveler email.');return;}
+  const md=window._gMissedMilestones;
+  if(!md||!md.missed||md.missed.length===0){alert('Use Auto-fill from Profile first to identify missed payments.');return;}
+  const{missed,totalNetPaid}=md;
+  const paidFmt='$'+totalNetPaid.toFixed(2);
+  const missedRowsHtml=missed.map(({m,cumMinThrough})=>{
+    const dt=new Date(m.due_date+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+    const short=cumMinThrough!=null?Math.max(0,cumMinThrough-totalNetPaid):null;
+    return`<tr><td style="padding:6px 8px;font-size:.88rem;color:#334155;font-weight:700;">${m.label}</td><td style="padding:6px 8px;font-size:.88rem;color:#334155;">Due ${dt}</td><td style="padding:6px 8px;font-size:.9rem;font-weight:800;color:#be123c;text-align:right;">${short!=null?'$'+short.toFixed(2):'Past Due'}</td></tr>`;
+  }).join('');
+  const missedRowsPlain=missed.map(({m,cumMinThrough})=>{
+    const dt=new Date(m.due_date+'T00:00:00').toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
+    const short=cumMinThrough!=null?Math.max(0,cumMinThrough-totalNetPaid):null;
+    return`  ${m.label} — Due ${dt}${short!=null?' — $'+short.toFixed(2)+' needed':''}`;
+  }).join('\n');
+  const subject=`${TRIP_NAME} — Payment Not Received — Action Required`;
+  const bodyHtml=`<div style="background:#fff1f2;border:2px solid #fda4af;border-radius:10px;padding:14px 18px;margin-bottom:18px;">
+  <div style="font-size:.95rem;font-weight:800;color:#9f1239;">📅 Payment Not Received — Action Required</div>
+</div>
+<p>Our records indicate that no payment was received on <strong>at least one scheduled payment date</strong> for the <strong>${TRIP_NAME}</strong>.</p>
+<p>Payments must be submitted according to your payment schedule to maintain your reservation. Failure to submit payments by their due dates may result in your cabin being released back into inventory.</p>
+<div style="background:#fff1f2;border:2px solid #fda4af;border-radius:10px;padding:16px 20px;margin:16px 0;">
+  <div style="font-size:.85rem;color:#9f1239;font-weight:700;margin-bottom:10px;">📋 Missed / Past-Due Payments</div>
+  <table style="width:100%;border-collapse:collapse;">
+    <tr style="background:#ffe4e6;"><th style="padding:6px 8px;font-size:.8rem;text-align:left;color:#9f1239;">Payment</th><th style="padding:6px 8px;font-size:.8rem;text-align:left;color:#9f1239;">Due Date</th><th style="padding:6px 8px;font-size:.8rem;text-align:right;color:#9f1239;">Amount Needed</th></tr>
+    ${missedRowsHtml}
+  </table>
+  <div style="margin-top:10px;padding-top:8px;border-top:1px solid #fda4af;font-size:.83rem;color:#334155;">Total Paid to Date: <strong>${paidFmt}</strong></div>
+</div>
+<p>Please log in to your traveler portal and submit the past-due payment(s) immediately using your personal payment link.</p>
+<p>If you believe there is an error or have already submitted payment, please reply to this email with confirmation so we can update our records.</p>`;
+  const plain=`PAYMENT REQUIRED — ${TRIP_NAME}
+
+Our records indicate that no payment was received on at least one scheduled payment date.
+
+Payments must be submitted according to your payment schedule to maintain your reservation.
+
+MISSED / PAST-DUE PAYMENTS:
+${missedRowsPlain}
+
+Total Paid to Date: ${paidFmt}
+
+Please log in to your traveler portal and submit past-due payments immediately using your personal payment link.
+
+If you believe there is an error or have already submitted payment, please reply to this email.
+
+Your Commonwealth Cruise Team`;
+  const html=buildEmailHtml(toName,bodyHtml);
+  try{
+    await sendEmail(toEmail,toName,subject,plain,html,false,false);
+    flash('admin-alert',`📧 Missed payment email sent to ${toName}.`,'success');
+  }catch(e){
+    flash('admin-alert','❌ Failed to send email: '+(e.message||e),'error');
   }
 }
 
